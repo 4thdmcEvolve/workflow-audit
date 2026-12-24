@@ -81,8 +81,7 @@ Return exactly this structure:
 
     const report = JSON.parse(raw);
 
-    const brevoResult = await addToBrevo(contact, answers, report);
-    console.log('Brevo result:', JSON.stringify(brevoResult));
+    await addToBrevo(contact, answers, report);
 
     return res.status(200).json({ report });
 
@@ -129,8 +128,6 @@ async function addToBrevo(contact, answers, report) {
     updateEnabled: true
   };
 
-  console.log('Sending to Brevo:', JSON.stringify({ email: contact.email, listIds: [13] }));
-
   const brevoRes = await fetch('https://api.brevo.com/v3/contacts', {
     method: 'POST',
     headers: {
@@ -142,7 +139,8 @@ async function addToBrevo(contact, answers, report) {
 
   const statusCode = brevoRes.status;
   const responseText = await brevoRes.text();
-  console.log('Brevo status:', statusCode, 'response:', responseText);
+  // Log failures only, and never the lead's details.
+  if (!brevoRes.ok) console.error('Brevo did not save the lead, status:', statusCode);
 
   return { statusCode, responseText };
 }
