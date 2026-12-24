@@ -1,4 +1,15 @@
 // Workflow Audit: saves the lead first, then writes the report.
+
+// Seconds this function may run. The newer model thinks before it answers.
+export const config = { maxDuration: 300 };
+
+// The newer model's thinking counts toward its limit, so the limit is higher than the reply needs.
+// The older model only runs if the newer one turns the request down.
+const MODELS = [
+  { model: 'claude-sonnet-5-6', max_tokens: 8000 },
+  { model: 'claude-sonnet-4-6', max_tokens: 1500 }
+];
+
 const WINDOW_MS = 60 * 60 * 1000;
 const RATE_LIMIT = 15;
 const ipRequests = new Map();
@@ -105,21 +116,34 @@ Do not invent statistics, dollar amounts or percentages. Do not promise results.
 Return exactly this structure:
 {"greeting":"One warm direct sentence using their name and acknowledging their specific business type and revenue situation.","summary":"2-3 sentences identifying their core workflow problem. Be specific to their actual answers. Reference their lead volume, team size, and revenue situation. No generic filler.","gaps":[{"rank":1,"title":"4-6 word gap title","description":"2 sentences specific to their situation explaining the revenue or time cost of this gap. Reference details from their answers.","impact":"e.g. High revenue leak"},{"rank":2,"title":"4-6 word gap title","description":"2 sentences specific to their situation.","impact":"e.g. Medium time drain"},{"rank":3,"title":"4-6 word gap title","description":"2 sentences specific to their situation.","impact":"e.g. Growth bottleneck"}],"next_step":"One direct actionable sentence: the single most important thing they should do first based on everything they told you.","begin_hook":"One sentence explaining specifically what the Begin engagement would do for this particular business owner. Make it feel personal to their situation, not templated."}`;
 
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 1500, messages: [{ role: 'user', content: prompt }] })
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error('AI service returned ' + r.status + ': ' + (data.error?.message || 'no detail'));
-  if (data.stop_reason === 'max_tokens') throw new Error('AI response was cut off');
-  const raw = (data.content || []).map(b => b.text || '').join('');
+  const raw = await askClaude(prompt);
   const rep = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
   const text = v => typeof v === 'string' && v.trim();
   if (!['greeting', 'summary', 'next_step', 'begin_hook'].every(k => text(rep[k]))) throw new Error('AI response was missing a section');
   if (!Array.isArray(rep.gaps) || rep.gaps.length < 3 || !rep.gaps.every(g => g && text(g.title) && text(g.description) && text(g.impact))) throw new Error('AI response was missing a gap');
   rep.gaps = rep.gaps.slice(0, 3).map((g, i) => ({ rank: i + 1, title: g.title, description: g.description, impact: g.impact }));
   return rep;
+}
+
+async function askClaude(prompt) {
+  for (const [i, m] of MODELS.entries()) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ ...m, messages: [{ role: 'user', content: prompt }] })
+    });
+    const data = await r.json().catch(() => ({}));
+    const turnedDown = [400, 403, 404].includes(r.status) || (r.ok && data.stop_reason === 'refusal');
+    if (turnedDown && i < MODELS.length - 1) {
+      console.error(m.model + ' turned the request down, using the older model:', data.error?.message || data.stop_reason || r.status);
+      continue;
+    }
+    if (!r.ok) throw new Error('AI service returned ' + r.status + ': ' + (data.error?.message || 'no detail'));
+    if (data.stop_reason === 'refusal') throw new Error('AI declined the request');
+    if (data.stop_reason === 'max_tokens') throw new Error('AI response was cut off');
+    // Replies can start with a thinking block, so pick out the text by type.
+    return (data.content || []).filter(b => b.type === 'text').map(b => b.text || '').join('');
+  }
 }
 
 async function saveLead(contact, answers, report) {
